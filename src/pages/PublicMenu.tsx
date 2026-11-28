@@ -1085,7 +1085,7 @@ export default function PublicMenu() {
   const [cart,          setCart]          = useState<CartItem[]>([])
   const [mesa,          setMesa]          = useState('')
   const [barra,         setBarra]         = useState(false) // llegó por el QR de barra
-  const [mesaDeQr,      setMesaDeQr]      = useState(false) // la mesa vino del QR (?mesa=N): pedido con aprobación del mesero
+  const [mesaDeQr,      setMesaDeQr]      = useState(false) // la mesa vino del QR (?mesa=N): el pedido queda esperando el pago en Caja
   const [qrAbierto,     setQrAbierto]     = useState(false)
   const [clientName,    setClientName]    = useState('')
   const [showCart,      setShowCart]      = useState(false)
