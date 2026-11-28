@@ -1085,7 +1085,7 @@ export default function PublicMenu() {
   const [cart,          setCart]          = useState<CartItem[]>([])
   const [mesa,          setMesa]          = useState('')
   const [barra,         setBarra]         = useState(false) // llegó por el QR de barra
-  const [mesaDeQr,      setMesaDeQr]      = useState(false) // la mesa vino del QR (?mesa=N): pedido con aprobación del mesero
+  const [mesaDeQr,      setMesaDeQr]      = useState(false) // la mesa vino del QR (?mesa=N): el pedido queda esperando el pago en Caja
   const [qrAbierto,     setQrAbierto]     = useState(false)
   const [clientName,    setClientName]    = useState('')
   const [showCart,      setShowCart]      = useState(false)
@@ -1314,22 +1314,9 @@ export default function PublicMenu() {
     return () => { clearTimeout(t1); clearTimeout(t2) }
   }, [orderId])
 
-  // Mesa con QR: el pedido nace cuando el mesero lo acepta; desde ahí corren los 60 s y los 120 s.
-  // Solo se recuerda si la base confirma que NO está pagado (pagado === false).
-  const mesaSinPagarId = (qr.activo ? qr.est?.solicitudes : undefined)?.find(s => s.estado === 'aceptado' && s.pagado === false)?.id ?? null
-  const [mesaPayLevel, setMesaPayLevel] = useState<{ id: string | null; n: 0 | 1 | 2 }>({ id: null, n: 0 })
-  const [mesaPaySeen,  setMesaPaySeen]  = useState<{ id: string | null; n: 0 | 1 | 2 }>({ id: null, n: 0 })
-  useEffect(() => {
-    if (!mesaSinPagarId) return
-    const t1 = setTimeout(() => setMesaPayLevel({ id: mesaSinPagarId, n: 1 }), 60_000)
-    const t2 = setTimeout(() => setMesaPayLevel({ id: mesaSinPagarId, n: 2 }), 120_000)
-    return () => { clearTimeout(t1); clearTimeout(t2) }
-  }, [mesaSinPagarId])
-
   // Qué recordatorio toca mostrar ahora (0 = ninguno): el nivel alcanzado que el cliente aún no ha cerrado.
-  const nivelDirecto = orderStatus === 'pending' && !isPaid && payReminderLevel > payReminderSeen ? payReminderLevel : 0
-  const nivelMesa = mesaSinPagarId && mesaPayLevel.id === mesaSinPagarId && mesaPayLevel.n > (mesaPaySeen.id === mesaSinPagarId ? mesaPaySeen.n : 0) ? mesaPayLevel.n : 0
-  const nivelRecordatorio = Math.max(nivelDirecto, nivelMesa) as 0 | 1 | 2
+  // Sirve igual para el pedido directo y para el de mesa con QR (ambos quedan esperando el pago en Caja).
+  const nivelRecordatorio: 0 | 1 | 2 = orderStatus === 'pending' && !isPaid && payReminderLevel > payReminderSeen ? payReminderLevel : 0
 
   // ── derived state ──────────────────────────────────────────────
   // Orden de aparición: el que define el restaurante (Menú → Configurar)
@@ -1415,35 +1402,36 @@ export default function PublicMenu() {
       const firmaEnvio = JSON.stringify([mesa.trim(), clientName.trim(), barra, items])
       if (envioRef.current?.firma !== firmaEnvio) envioRef.current = { firma: firmaEnvio, llave: crypto.randomUUID() }
       const llave = envioRef.current.llave
+      let newOrderId: string | null = null
       if (qr.activo) {
-        // Mesa con QR: el pedido espera al mesero (no entra a cocina hasta que lo acepte)
+        // Mesa con QR: ya no espera al mesero. Se crea el pedido real y queda esperando el pago en Caja
+        // (no pasa a cocina hasta que Caja lo cobre), igual que el pedido directo.
         const r = await qr.enviar(items, clientName, llave)
         if (r.ok === false) {
           if (r.error === 'mensaje') throw new Error(r.mensaje)
           setShowCart(false); setQrAbierto(true)   // pide el código de la mesa
           return
         }
-        envioRef.current = null
-        setCart([]); setShowCart(false); setQrAbierto(true)
-        return
-      }
-      const tableNum = mesa.trim() ? parseInt(mesa) : null
-      const noteParts = [
-        clientName.trim() ? `Cliente: ${clientName.trim()}` : null,
-        !mesa.trim() ? (barra ? BARRA_NOTE : 'Pedido en mostrador / sin mesa') : null,
-      ].filter(Boolean)
-      const { data: newOrderId, error } = await supabase.rpc('create_public_order_idem', {
-        p_restaurant_id:  restaurantId,
-        p_table_num:      tableNum,
-        p_customer_name:  clientName.trim() || null,
-        p_notes:          noteParts.length ? noteParts.join(' · ') : null,
-        p_items:          items,
-        p_idempotency_key: llave,
-      })
-
-      // Solo confirmamos y vaciamos el carrito si el pedido SE GUARDÓ de verdad
-      if (error || !newOrderId) {
-        throw new Error(error?.message || 'No se pudo registrar el pedido')
+        newOrderId = r.orderId
+      } else {
+        const tableNum = mesa.trim() ? parseInt(mesa) : null
+        const noteParts = [
+          clientName.trim() ? `Cliente: ${clientName.trim()}` : null,
+          !mesa.trim() ? (barra ? BARRA_NOTE : 'Pedido en mostrador / sin mesa') : null,
+        ].filter(Boolean)
+        const { data, error } = await supabase.rpc('create_public_order_idem', {
+          p_restaurant_id:  restaurantId,
+          p_table_num:      tableNum,
+          p_customer_name:  clientName.trim() || null,
+          p_notes:          noteParts.length ? noteParts.join(' · ') : null,
+          p_items:          items,
+          p_idempotency_key: llave,
+        })
+        // Solo confirmamos y vaciamos el carrito si el pedido SE GUARDÓ de verdad
+        if (error || !data) {
+          throw new Error(error?.message || 'No se pudo registrar el pedido')
+        }
+        newOrderId = data as string
       }
 
       envioRef.current = null
@@ -1885,7 +1873,7 @@ export default function PublicMenu() {
                   {nivelRecordatorio === 2 ? 'Acércate a caja ahora y págalo.' : 'En cuanto pagues, pasa a cocina.'}
                 </p>
                 <button
-                  onClick={() => { setPayReminderSeen(payReminderLevel); setMesaPaySeen({ id: mesaSinPagarId, n: mesaPayLevel.id === mesaSinPagarId ? mesaPayLevel.n : 0 }) }}
+                  onClick={() => setPayReminderSeen(payReminderLevel)}
                   style={{ width: '100%', padding: '0.875rem 1rem', borderRadius: '0.875rem', border: 'none', cursor: 'pointer', background: 'var(--w-accent)', color: 'var(--w-on-accent)', fontFamily: 'var(--w-font)', fontWeight: 700, fontSize: '1rem' }}
                 >
                   Entendido
@@ -2242,7 +2230,7 @@ export default function PublicMenu() {
               <button className="w-press bg-[var(--w-accent)] text-[color:var(--w-on-accent)] rounded-[var(--w-r-md)] shadow-[var(--w-shadow-terra)] hover:bg-[var(--w-accent-hover)]"
                 onClick={() => { setSendError(null); sendOrder() }} disabled={sending || !canConfirm}
                 style={{ width: '100%', padding: '1.05rem', border: 'none', fontWeight: 700, fontSize: '1rem', fontFamily: 'var(--w-font)', cursor: !canConfirm ? 'not-allowed' : 'pointer', opacity: !canConfirm ? 0.5 : 1 }}>
-                {sending ? 'Enviando...' : isClosedNow ? 'Cerrado ahora' : !canConfirm ? 'Escribe tu nombre' : qr.activo ? 'Enviar al mesero →' : 'Finalizar pedido →'}
+                {sending ? 'Enviando...' : isClosedNow ? 'Cerrado ahora' : !canConfirm ? 'Escribe tu nombre' : 'Finalizar pedido →'}
               </button>
               <button onClick={() => setShowCart(false)}
                 style={{ width: '100%', marginTop: '0.625rem', padding: '0.95rem', borderRadius: 'var(--w-r-md)', border: '1px solid var(--w-border)', background: 'var(--w-surface-sunken)', color: 'var(--w-text)', fontWeight: 600, fontSize: '0.9375rem', fontFamily: 'var(--w-font)', cursor: 'pointer' }}>

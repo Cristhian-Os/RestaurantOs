@@ -1,7 +1,7 @@
 /**
  * MesaQr — pedir desde el celular al escanear el QR de la mesa (`?mesa=N`).
- * El pedido NO va a cocina: queda esperando que el mesero lo acepte o rechace.
- * Sin sesión: todo pasa por funciones públicas (mesa_publica_estado, mesa_pedir_publico, mesa_llamar_mesero, mesa_pedir_cuenta, mesa_validar_codigo).
+ * El pedido se crea de inmediato (sin aprobación del mesero) y NO va a cocina hasta que Caja lo cobre.
+ * Sin sesión: todo pasa por funciones públicas (mesa_publica_estado, mesa_pedir_directo, mesa_llamar_mesero, mesa_pedir_cuenta, mesa_validar_codigo).
  * El precio nunca se manda desde aquí; el servidor lo calcula.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -22,7 +22,7 @@ export interface EstadoMesa {
   cuenta?: { lineas: { name: string; price: number; quantity: number }[]; total: number } | null
   llamadas?: { mesero: boolean; cuenta: boolean }
 }
-export type ResultadoEnvio = { ok: true } | { ok: false; error: 'codigo_requerido' | 'codigo_incorrecto' | 'bloqueada' | 'mensaje'; mensaje?: string }
+export type ResultadoEnvio = { ok: true; orderId: string } | { ok: false; error: 'codigo_requerido' | 'codigo_incorrecto' | 'bloqueada' | 'mensaje'; mensaje?: string }
 
 const DEV_KEY = 'ros-mesa-dispositivo'
 const COOLDOWN_MS = 60_000
@@ -77,16 +77,15 @@ export function useMesaQr(restaurantId: string | null, mesaStr: string, activo: 
 
   const enviar = useCallback(async (items: ItemPedido[], nombre: string, llave?: string): Promise<ResultadoEnvio> => {
     if (!valido || !restaurantId) return { ok: false, error: 'mensaje', mensaje: 'Mesa no disponible' }
-    const { data, error } = await supabase.rpc('mesa_pedir_publico_idem', {
+    // Sin aprobación del mesero: se crea el pedido real, que queda esperando el pago en Caja (no pasa a cocina hasta cobrarlo).
+    const { data, error } = await supabase.rpc('mesa_pedir_directo', {
       p_restaurant: restaurantId, p_mesa: mesaNum, p_dispositivo: disp, p_nombre: nombre.trim() || null, p_items: items, p_codigo: codigo || null, p_idempotency_key: llave ?? null,
     })
     if (error) return { ok: false, error: 'mensaje', mensaje: error.message }
-    const r = data as { ok: boolean; error?: 'codigo_requerido' | 'codigo_incorrecto' | 'bloqueada' }
-    if (!r.ok) return { ok: false, error: r.error ?? 'mensaje' }
+    const r = data as { ok: boolean; order_id?: string; error?: 'codigo_requerido' | 'codigo_incorrecto' | 'bloqueada' }
+    if (!r.ok || !r.order_id) return { ok: false, error: r.error ?? 'mensaje' }
     void refresh()
-    // Aviso push al personal (best-effort: si falla, el pedido igual aparece en su pantalla)
-    void pushNotificationService.notify(['waiter', 'cashier', 'admin'], `Mesa ${mesaNum} quiere pedir`, 'Abre "Pedidos de mesa" para aceptar o rechazar', '/', restaurantId)
-    return { ok: true }
+    return { ok: true, orderId: r.order_id }
   }, [valido, restaurantId, mesaNum, disp, codigo, refresh])
 
   const validarCodigo = useCallback(async (c: string): Promise<boolean> => {
@@ -132,7 +131,7 @@ export function MesaQrBanner({ qr, onAbrir }: { qr: MesaQr; onAbrir: () => void 
   const e = qr.est
   if (!qr.activo || !e) return null
   const ultima = e.solicitudes?.[0]
-  const texto = e.abierta && !e.autorizado ? 'Mesa abierta: escribe el código' : ultima ? ETIQUETA[ultima.estado].t : 'Pide desde tu celular; el mesero confirma'
+  const texto = e.abierta && !e.autorizado ? 'Mesa abierta: escribe el código' : ultima ? ETIQUETA[ultima.estado].t : 'Pide desde tu celular y paga en caja'
   return (
     <div className="menu-wrap" style={{ padding: '0 1rem', margin: '0 auto 0.75rem' }}>
       <button onClick={onAbrir} aria-label="Abrir mi mesa"
