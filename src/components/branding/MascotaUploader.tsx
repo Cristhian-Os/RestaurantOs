@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import message from 'antd/es/message'
 import { supabase } from '../../services/supabaseClient'
+import { comprimirImagen } from '../onboarding/imagen'
 
 const card: React.CSSProperties = { background: 'var(--w-surface)', border: '1px solid var(--w-border)', borderRadius: 'var(--w-r-lg)', padding: '1.125rem', boxShadow: 'var(--w-shadow-sm)' }
 
@@ -30,8 +31,9 @@ export function MascotaUploader() {
     if (!file.type.startsWith('image/') || file.size > 3 * 1024 * 1024) { message.error('Sube una imagen de menos de 3 MB'); return }
     setSubiendo(true)
     try {
-      const path = `${rid}/mascota.${(file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'png'}`
-      const { error: upErr } = await supabase.storage.from('restaurant-assets').upload(path, file, { upsert: true, contentType: file.type })
+      const blob = await comprimirImagen(file, 512, 0.9, 'image/png')
+      const path = `${rid}/mascota.png`
+      const { error: upErr } = await supabase.storage.from('restaurant-assets').upload(path, blob, { upsert: true, contentType: 'image/png', cacheControl: '31536000' })
       if (upErr) throw upErr
       const { data: pub } = supabase.storage.from('restaurant-assets').getPublicUrl(path)
       await guardar(`${pub.publicUrl}?t=${Date.now()}`)

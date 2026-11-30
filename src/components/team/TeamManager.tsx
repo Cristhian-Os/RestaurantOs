@@ -19,6 +19,7 @@ import { Badge } from '../ui/Badge'
 import { Tabs } from '../ui/Tabs'
 import { StatePanel } from '../ui/StatePanel'
 import type { Tone } from '../ui/Badge'
+import { comprimirImagen } from '../onboarding/imagen'
 
 const CARD = { background: 'var(--w-surface)', border: '1px solid var(--w-border)', borderRadius: 'var(--w-r-lg)', boxShadow: 'var(--w-shadow-sm)' } as const
 const ROLE_TONE: Record<Role, Tone> = { admin: 'accent', waiter: 'info', kitchen: 'warning', cashier: 'success', client: 'neutral' }
@@ -81,11 +82,13 @@ function Avatar({ url, name, size }: { url?: string | null; name: string | null;
 }
 
 async function uploadAvatar(profileId: string, file: File): Promise<string | null> {
-  const ext  = file.name.split('.').pop()?.toLowerCase() ?? 'jpg'
-  const path = `avatars/${profileId}.${ext}`
+  let blob: Blob
+  try { blob = await comprimirImagen(file, 400, 0.8) }
+  catch { message.error('No se pudo preparar la foto'); return null }
+  const path = `avatars/${profileId}.jpg`
   const { error } = await supabase.storage
     .from('restaurant-assets')
-    .upload(path, file, { upsert: true, contentType: file.type })
+    .upload(path, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '31536000' })
   if (error) { message.error(`No se pudo subir la foto: ${error.message}`); return null }
   const { data: { publicUrl } } = supabase.storage
     .from('restaurant-assets').getPublicUrl(path)

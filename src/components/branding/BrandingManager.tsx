@@ -11,6 +11,7 @@ import { ModuleHeader } from '../tasks/ModuleHeader'
 import { Button } from '../ui/Button'
 import { Toggle } from '../ui/Toggle'
 import { MascotaUploader } from './MascotaUploader'
+import { comprimirImagen } from '../onboarding/imagen'
 
 // ── Color de marca del restaurante → acento de toda la app ──────────────
 // Cada restaurante usa su color; se derivan hover, presionado, texto y fondo suave
@@ -208,9 +209,9 @@ export default function BrandingManager({ onBorrador }: { onBorrador?: (b: Borra
     if (!rid) return
     setUploading(true)
     try {
-      const ext = file.name.split('.').pop() || 'png'
-      const path = `${rid}/logo.${ext}`
-      const { error: upErr } = await supabase.storage.from('branding').upload(path, file, { upsert: true, contentType: file.type })
+      const blob = await comprimirImagen(file, 512, 0.9, 'image/png')
+      const path = `${rid}/logo.png`
+      const { error: upErr } = await supabase.storage.from('branding').upload(path, blob, { upsert: true, contentType: 'image/png', cacheControl: '31536000' })
       if (upErr) throw upErr
       const { data: pub } = supabase.storage.from('branding').getPublicUrl(path)
       const url = `${pub.publicUrl}?t=${Date.now()}`
@@ -228,9 +229,9 @@ export default function BrandingManager({ onBorrador }: { onBorrador?: (b: Borra
     if (!rid) return
     setUploadingPortada(true)
     try {
-      const ext = file.name.split('.').pop() || 'jpg'
-      const path = `${rid}/portada.${ext}`
-      const { error: upErr } = await supabase.storage.from('restaurant-assets').upload(path, file, { upsert: true, contentType: file.type })
+      const blob = await comprimirImagen(file, 1200, 0.8)
+      const path = `${rid}/portada.jpg`
+      const { error: upErr } = await supabase.storage.from('restaurant-assets').upload(path, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '31536000' })
       if (upErr) throw upErr
       const { data: pub } = supabase.storage.from('restaurant-assets').getPublicUrl(path)
       const url = `${pub.publicUrl}?t=${Date.now()}`

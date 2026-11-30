@@ -13,6 +13,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { supabase } from '../../services/supabaseClient'
 import message from 'antd/es/message'
 import { VoiceButton } from '../VoiceButton'
+import { comprimirImagen } from '../onboarding/imagen'
 import { VoiceMenuModal } from './VoiceMenuModal'
 import { limpiarTranscripcion } from '../../services/voiceText'
 import type { Dish, DishCategory, DishOptionGroup, OptionGroupV2 } from '../../types'
@@ -186,11 +187,13 @@ function parseTags(raw: string): string[] {
 }
 
 async function uploadDishImage(dishId: string, file: File): Promise<string | null> {
-  const ext  = file.name.split('.').pop()?.toLowerCase() ?? 'jpg'
-  const path = `dishes/${dishId}.${ext}`
+  let blob: Blob
+  try { blob = await comprimirImagen(file, 800, 0.8) }
+  catch { message.error('No se pudo preparar la foto'); return null }
+  const path = `dishes/${dishId}.jpg`
   const { error } = await supabase.storage
     .from('restaurant-assets')
-    .upload(path, file, { upsert: true, contentType: file.type })
+    .upload(path, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '31536000' })
   if (error) { message.error(`No se pudo subir la foto: ${error.message}`); return null }
   const { data: { publicUrl } } = supabase.storage
     .from('restaurant-assets').getPublicUrl(path)
