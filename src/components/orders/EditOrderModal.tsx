@@ -4,8 +4,9 @@
  * (DishOptionsModal), precargado con su cantidad, tamaño, sabores, queso/helado,
  * toppings y comentario. Guardar actualiza ESA línea del pedido (no crea otra)
  * vía editar_items_pedido; el servidor recalcula los precios.
+ * También permite AGREGAR productos nuevos (editar_y_agregar_items_pedido), salvo en pedidos ya pagados.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { Modal } from '../ui/Modal'
 import { Button } from '../ui/Button'
@@ -13,6 +14,7 @@ import message from 'antd/es/message'
 import { supabase } from '../../services/supabaseClient'
 import { inventoryService } from '../../services/inventoryService'
 import { useMenuConfig } from '../../hooks/useMenuConfig'
+import { useMenuHorario } from '../../hooks/useMenuHorario'
 import { lineNotes } from '../../services/menuOptions'
 import { DishOptionsModal, needsCustomization, type BuilderResult } from './OrderFlow'
 import type { Dish, ItemSel } from '../../types'
@@ -40,6 +42,7 @@ interface Line {
   size:      string | null
   toppings:  string[]
   sel:       ItemSel | null
+  isNew?:    boolean         // producto agregado en esta edición (idx negativo, aún no existe en el pedido)
 }
 
 const fmt = (n: number) => '$' + Math.round(n).toLocaleString('es-CO')
@@ -53,6 +56,12 @@ export function EditOrderModal({ order, onClose, onSaved }: {
   const [dishes, setDishes]       = useState<Record<string, Dish>>({})
   const [shortages, setShortages] = useState<RecetaShortage[]>([])
   const [editing, setEditing]     = useState<number | null>(null)
+  const [picking, setPicking]     = useState(false)             // lista para elegir un producto nuevo
+  const [search, setSearch]       = useState('')
+  const [allDishes, setAllDishes] = useState<Dish[]>([])
+  const [miRid, setMiRid]         = useState<string | null>(null)
+  const [adding, setAdding]       = useState<Dish | null>(null)  // producto nuevo en el constructor
+  const nextNew = useRef(-1)
   const [saving, setSaving]       = useState(false)
   const [lines, setLines] = useState<Line[]>(() => order.items
     .map((it, idx) => ({
@@ -66,10 +75,22 @@ export function EditOrderModal({ order, onClose, onSaved }: {
     const ids = [...new Set(order.items.map(i => i.id).filter((x): x is string => !!x))]
     if (ids.length) {
       supabase.from('dishes').select('*').in('id', ids)
-        .then(({ data }) => setDishes(Object.fromEntries((data ?? []).map((d: Dish) => [d.id, d]))))
+        .then(({ data }) => setDishes(prev => ({ ...prev, ...Object.fromEntries((data ?? []).map((d: Dish) => [d.id, d])) })))
     }
     inventoryService.getRecetaShortages().then(setShortages).catch(() => {})
   }, [order.items])
+
+  // Productos disponibles (mismo filtro y menú por horario que al crear un pedido)
+  useEffect(() => {
+    supabase.from('dishes').select('*').eq('available', true).neq('availability_status', 'discontinued')
+      .order('sort_order').order('name').then(({ data }) => setAllDishes(data ?? []))
+    supabase.rpc('current_restaurant_id').then(({ data }) => setMiRid(typeof data === 'string' ? data : null))
+  }, [])
+  const horario = useMenuHorario(miRid, 'personal')
+  const pickable = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return horario.aplicar(allDishes).filter(d => !q || d.name.toLowerCase().includes(q))
+  }, [horario.aplicar, allDishes, search])
 
   const total = lines.reduce((s, l) => s + l.unitPrice * l.quantity, 0)
   const line  = lines.find(l => l.idx === editing)
@@ -92,16 +113,30 @@ export function EditOrderModal({ order, onClose, onSaved }: {
     setEditing(null)
   }
 
+  const addNew = (rs: BuilderResult[]) => {
+    const d = adding
+    if (!d) return
+    setDishes(prev => ({ ...prev, [d.id]: d }))
+    setLines(prev => [...prev, ...rs.map(r => ({
+      idx: nextNew.current--, dishId: d.id, name: d.name, quantity: r.qty, unitPrice: r.unitPrice,
+      notes: lineNotes(r.optsText, r.comment) || null, size: r.size, toppings: r.toppings, sel: r.sel, isNew: true,
+    }))])
+    setAdding(null)
+  }
+
   const setQty = (idx: number, q: number) =>
     setLines(prev => prev.map(l => l.idx === idx ? { ...l, quantity: Math.min(50, Math.max(1, q)) } : l))
 
   const save = async () => {
     if (lines.length === 0) { message.warning('El pedido debe tener al menos un producto. Si ya no quieren nada, cancela el pedido.'); return }
     setSaving(true)
-    const { error } = await supabase.rpc('editar_items_pedido', {
-      p_order_id: order.id,
-      p_items: lines.map(l => ({ idx: l.idx, quantity: l.quantity, size: l.size, toppings: l.toppings, notes: l.notes, sel: l.sel })),
-    })
+    const existentes = lines.filter(l => !l.isNew)
+      .map(l => ({ idx: l.idx, quantity: l.quantity, size: l.size, toppings: l.toppings, notes: l.notes, sel: l.sel }))
+    const nuevos = lines.filter(l => l.isNew)
+      .map(l => ({ id: l.dishId, quantity: l.quantity, size: l.size, toppings: l.toppings, notes: l.notes, sel: l.sel }))
+    const { error } = nuevos.length > 0
+      ? await supabase.rpc('editar_y_agregar_items_pedido', { p_order_id: order.id, p_items: existentes, p_nuevos: nuevos })
+      : await supabase.rpc('editar_items_pedido', { p_order_id: order.id, p_items: existentes })
     setSaving(false)
     if (error) { message.error(error.message); return }
     message.success('Pedido actualizado')
@@ -117,7 +152,7 @@ export function EditOrderModal({ order, onClose, onSaved }: {
         </>}>
         <div>
           <p style={{ margin: '0 0 1rem', fontSize: '0.8125rem', color: 'var(--w-text-3)' }}>
-            Toca <b>Editar</b> en un producto para cambiar cantidad, tamaño, sabores, toppings o comentario.
+            Toca <b>Editar</b> en un producto para cambiar cantidad, tamaño, sabores, toppings o comentario, o <b>Agregar producto</b> para sumar otro.
           </p>
           {order.paid_at && (
             <p style={{ margin: '0 0 1rem', fontSize: '0.8125rem', fontWeight: 600, color: 'var(--w-warning-text)', background: 'var(--w-warning-bg)', borderRadius: 'var(--w-r-md)', padding: '0.625rem 0.75rem' }}>
@@ -160,6 +195,12 @@ export function EditOrderModal({ order, onClose, onSaved }: {
             </div>
           )}
 
+          {!order.paid_at && (
+            <Button variant="secondary" className="w-full" onClick={() => { setSearch(''); setPicking(true) }} style={{ marginBottom: '1.25rem' }}>
+              + Agregar producto
+            </Button>
+          )}
+
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '0.875rem 1rem', borderRadius: 'var(--w-r-md)', background: 'var(--w-surface-sunken)', marginBottom: '0.5rem' }}>
             <span style={{ fontSize: '0.875rem', color: 'var(--w-text-3)' }}>
               Total nuevo {Math.round(total) !== Math.round(order.total) && <span>(antes {fmt(order.total)})</span>}
@@ -170,7 +211,39 @@ export function EditOrderModal({ order, onClose, onSaved }: {
         </div>
       </Modal>
 
+      <Modal open={picking} onClose={() => setPicking(false)} title="Agregar producto"
+        footer={<Button variant="secondary" onClick={() => setPicking(false)}>Cerrar</Button>}>
+        <input
+          value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar producto…" aria-label="Buscar producto"
+          style={{ width: '100%', marginBottom: '0.75rem', padding: '0.625rem 0.75rem', borderRadius: 'var(--w-r-md)', border: '1px solid var(--w-border)', background: 'var(--w-surface)', color: 'var(--w-text)' }}
+        />
+        {pickable.length === 0 ? (
+          <p style={{ color: 'var(--w-text-3)', textAlign: 'center', padding: '1.5rem 0' }}>No hay productos para mostrar</p>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            {pickable.map(d => (
+              <button key={d.id} type="button" onClick={() => { setPicking(false); setAdding(d) }}
+                style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', textAlign: 'left', background: 'var(--w-surface-sunken)', borderRadius: 'var(--w-r-md)', padding: '0.75rem', border: 'none', cursor: 'pointer', color: 'var(--w-text)' }}>
+                <span style={{ fontWeight: 600 }}>{d.name}</span>
+                <span style={{ color: 'var(--w-text-3)', whiteSpace: 'nowrap' }}>{fmt(Number(d.price))}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </Modal>
+
       <AnimatePresence>
+        {adding && (
+          <DishOptionsModal
+            dish={adding}
+            menu={menu}
+            shortages={shortages.filter(s => s.producto_id === adding.id)}
+            confirmLabel="Agregar"
+            onConfirm={r => addNew([r])}
+            onConfirmMany={addNew}
+            onClose={() => setAdding(null)}
+          />
+        )}
         {line && dish && (
           <DishOptionsModal
             dish={dish}
