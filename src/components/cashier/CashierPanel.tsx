@@ -35,6 +35,7 @@ import { limpiarTranscripcion } from '../../services/voiceText'
 import type { Profile } from '../../pages/Dashboard'
 import { usePedirMotivoCancelacion } from '../../hooks/usePedirMotivoCancelacion'
 import { detectarPosiblesDuplicados } from '../../services/pedidosDuplicados'
+import { parseMontoCOP } from '../../lib/montoCOP'
 
 const FX = {
   card:  { border: '1px solid var(--w-border)', boxShadow: 'var(--w-shadow-sm)' },
@@ -314,7 +315,7 @@ export const CashierPanel = memo<CashierPanelProps>(({ profile }) => {
   const totalGastosHoy = gastos.reduce((s, g) => s + Number(g.monto), 0)
 
   const handleAgregarGasto = useCallback(async () => {
-    const monto = parseFloat(gastoMonto)
+    const monto = parseMontoCOP(gastoMonto)
     if (!gastoConcepto.trim()) { message.error('Escribe el concepto del gasto'); return }
     if (!monto || monto <= 0) { message.error('Monto inválido'); return }
     if (gastoFuente === 'propio' && !gastoPagadoPor.trim()) { message.error('Escribe quién puso la plata (ej: Angela)'); return }
@@ -884,9 +885,12 @@ export const CashierPanel = memo<CashierPanelProps>(({ profile }) => {
                 </div>
                 <div className="w-32">
                   <label className="block text-[length:var(--w-fs-caption)] font-bold text-[color:var(--w-text-3)] uppercase mb-1">Monto</label>
-                  <input type="number" min={0} value={gastoMonto} onChange={e => setGastoMonto(e.target.value)}
+                  <input type="text" inputMode="numeric" value={gastoMonto} onChange={e => setGastoMonto(e.target.value.replace(/[^\d.,]/g, ''))}
                     placeholder="0"
                     className="w-full bg-[var(--w-surface-sunken)] rounded-[var(--w-r-md)] px-3 py-2 text-sm text-[color:var(--w-text)] outline-none" style={FX.field} />
+                  {parseMontoCOP(gastoMonto) > 0 && (
+                    <p className="mt-1 text-[length:var(--w-fs-caption)] text-[color:var(--w-text-3)]">Se guardará {fmt(parseMontoCOP(gastoMonto))}</p>
+                  )}
                 </div>
                 <button onClick={handleAgregarGasto} disabled={savingGasto}
                   className="px-4 py-2.5 rounded-[var(--w-r-lg)] text-sm font-bold text-[color:var(--w-on-accent)] bg-[var(--w-accent)]" style={{ ...FX.cta, opacity: savingGasto ? 0.6 : 1 }}>
